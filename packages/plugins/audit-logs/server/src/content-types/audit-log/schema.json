@@ -1,0 +1,69 @@
+{
+  "kind": "collectionType",
+  "collectionName": "audit_logs",
+  "info": {
+    "singularName": "audit-log",
+    "pluralName": "audit-logs",
+    "displayName": "Audit Log",
+    "description": "System audit log for content changes"
+  },
+  "options": {
+    "draftAndPublish": false,
+    "timestamps": true
+  },
+  "pluginOptions": {
+    "content-manager": {
+      "visible": true
+    },
+    "content-type-builder": {
+      "visible": false
+    }
+  },
+  "attributes": {
+    "contentType": {
+      "type": "string",
+      "required": true,
+      "configurable": false
+    },
+    "recordId": {
+      "type": "string",
+      "required": true,
+      "configurable": false
+    },
+    "action": {
+      "type": "enumeration",
+      "enum": ["create", "update", "delete", "publish", "unpublish"],
+      "required": true,
+      "configurable": false
+    },
+    "userId": {
+      "type": "integer",
+      "configurable": false
+    },
+    "username": {
+      "type": "string",
+      "configurable": false
+    },
+    "userEmail": {
+      "type": "string",
+      "configurable": false
+    },
+    "changes": {
+      "type": "json",
+      "configurable": false
+    },
+    "payload": {
+      "type": "json",
+      "configurable": false
+    },
+    "ipAddress": {
+      "type": "string",
+      "configurable": false
+    },
+    "userAgent": {
+      "type": "string",
+      "configurable": false
+    }
+  }
+}
+
