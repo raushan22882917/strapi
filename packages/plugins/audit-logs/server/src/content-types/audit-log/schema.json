@@ -64,6 +64,33 @@
       "type": "string",
       "configurable": false
     }
-  }
+  },
+  "indexes": [
+    {
+      "name": "audit_logs_content_type_index",
+      "columns": ["content_type"],
+      "type": null
+    },
+    {
+      "name": "audit_logs_user_id_index",
+      "columns": ["user_id"],
+      "type": null
+    },
+    {
+      "name": "audit_logs_action_index",
+      "columns": ["action"],
+      "type": null
+    },
+    {
+      "name": "audit_logs_created_at_index",
+      "columns": ["created_at"],
+      "type": null
+    },
+    {
+      "name": "audit_logs_composite_index",
+      "columns": ["content_type", "action", "created_at"],
+      "type": null
+    }
+  ]
 }
 

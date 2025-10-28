@@ -6,7 +6,15 @@ export default {
       path: '/audit-logs',
       handler: 'audit-logs.find',
       config: {
-        policies: ['admin::isAuthenticatedAdmin'],
+        policies: [
+          'admin::isAuthenticatedAdmin',
+          {
+            name: 'admin::hasPermissions',
+            config: {
+              actions: ['plugin::audit-logs.read'],
+            },
+          },
+        ],
       },
     },
     {
@@ -14,7 +22,15 @@ export default {
       path: '/audit-logs/stats',
       handler: 'audit-logs.getStats',
       config: {
-        policies: ['admin::isAuthenticatedAdmin'],
+        policies: [
+          'admin::isAuthenticatedAdmin',
+          {
+            name: 'admin::hasPermissions',
+            config: {
+              actions: ['plugin::audit-logs.read'],
+            },
+          },
+        ],
       },
     },
     {
@@ -22,7 +38,15 @@ export default {
       path: '/audit-logs/:id',
       handler: 'audit-logs.findOne',
       config: {
-        policies: ['admin::isAuthenticatedAdmin'],
+        policies: [
+          'admin::isAuthenticatedAdmin',
+          {
+            name: 'admin::hasPermissions',
+            config: {
+              actions: ['plugin::audit-logs.read'],
+            },
+          },
+        ],
       },
     },
     {
@@ -30,7 +54,15 @@ export default {
       path: '/audit-logs/cleanup',
       handler: 'audit-logs.cleanup',
       config: {
-        policies: ['admin::isAuthenticatedAdmin'],
+        policies: [
+          'admin::isAuthenticatedAdmin',
+          {
+            name: 'admin::hasPermissions',
+            config: {
+              actions: ['plugin::audit-logs.read'],
+            },
+          },
+        ],
       },
     },
   ],

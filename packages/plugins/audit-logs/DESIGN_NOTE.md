@@ -4,6 +4,13 @@
 
 This document outlines the architecture, design decisions, and implementation details of the Audit Logs plugin for Strapi. The plugin provides automated, comprehensive audit logging for all content operations with minimal performance overhead.
 
+**Key Design Goals:**
+- 🔄 **Automatic**: Zero manual intervention required
+- ⚡ **Performant**: Minimal overhead on content operations
+- 🔒 **Secure**: Role-based access control built-in
+- 🎯 **Flexible**: Configurable for different use cases
+- 📈 **Scalable**: Handles high volumes efficiently
+
 ## Table of Contents
 
 1. [Architecture Overview](#architecture-overview)
@@ -55,13 +62,15 @@ This document outlines the architecture, design decisions, and implementation de
 │            ▼                                                  │
 │  ┌─────────────────────────────────────────────────────┐    │
 │  │         Database (audit_logs table)                  │    │
+│  │         • Indexed for fast queries                   │    │
+│  │         • JSON fields for flexibility                │    │
 │  └─────────────────────────────────────────────────────┘    │
 │                           │                                   │
 │                           ▼                                   │
 │  ┌─────────────────────────────────────────────────────┐    │
 │  │      REST API (/admin/audit-logs)                    │    │
-│  │  - RBAC Protected                                     │    │
-│  │  - Filtering & Pagination                            │    │
+│  │  - RBAC Protected (plugin::audit-logs.read)          │    │
+│  │  - Filtering, Pagination & Sorting                   │    │
 │  └─────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -72,32 +81,32 @@ This document outlines the architecture, design decisions, and implementation de
 audit-logs/
 ├── server/
 │   ├── src/
-│   │   ├── content-types/       # Database schema definition
+│   │   ├── content-types/          # Database schema definition
 │   │   │   └── audit-log/
-│   │   │       └── schema.json
-│   │   ├── services/            # Business logic
-│   │   │   ├── audit-logs.ts   # CRUD operations
-│   │   │   ├── logger.ts       # Logging logic
-│   │   │   ├── config.ts       # Configuration management
-│   │   │   └── permissions.ts  # RBAC setup
-│   │   ├── controllers/        # Request handlers
-│   │   │   └── audit-logs.ts
-│   │   ├── routes/             # API routes
-│   │   │   └── admin.ts
-│   │   ├── utils/              # Utilities
+│   │   │       └── schema.json     # Table structure + indexes
+│   │   ├── services/               # Business logic
+│   │   │   ├── audit-logs.ts       # CRUD operations & filtering
+│   │   │   ├── logger.ts           # Core logging logic
+│   │   │   ├── config.ts           # Configuration management
+│   │   │   └── permissions.ts      # RBAC permission setup
+│   │   ├── controllers/            # Request handlers
+│   │   │   └── audit-logs.ts       # API request processing
+│   │   ├── routes/                 # API routes
+│   │   │   └── admin.ts            # Route definitions with RBAC
+│   │   ├── utils/                  # Utilities
 │   │   │   ├── index.ts
-│   │   │   └── diff.ts        # Change detection
-│   │   ├── bootstrap.ts       # Plugin initialization
-│   │   ├── register.ts        # Middleware registration
-│   │   ├── config.ts          # Default config
+│   │   │   └── diff.ts             # Change detection algorithm
+│   │   ├── bootstrap.ts            # Plugin initialization & hooks
+│   │   ├── register.ts             # Middleware registration
+│   │   ├── config.ts               # Default configuration
 │   │   └── index.ts
 │   └── tsconfig.json
 └── admin/
     ├── src/
     │   ├── pages/
-    │   │   └── App.tsx         # Admin UI
+    │   │   └── App.tsx             # Admin UI (future enhancement)
     │   ├── translations/
-    │   ├── index.ts            # Plugin registration
+    │   ├── index.ts                # Plugin registration
     │   └── pluginId.ts
     └── tsconfig.json
 ```
@@ -108,91 +117,231 @@ audit-logs/
 
 **File**: `server/src/content-types/audit-log/schema.json`
 
-Defines the database schema for audit logs with the following key design decisions:
+Defines the database schema for audit logs.
 
-- **collectionName**: `audit_logs` - Explicit table name for clarity
-- **draftAndPublish**: `false` - Audit logs are immutable records
-- **configurable**: `false` - Prevent users from modifying the schema
-- **Field Types**:
-  - `contentType` (string): Content type UID
-  - `recordId` (string): ID of affected record (string to support various ID types)
-  - `action` (enum): Limited to predefined actions for data integrity
-  - `userId` (integer): Foreign key to user (nullable for system actions)
-  - `changes` (JSON): Flexible storage for field diffs
-  - `payload` (JSON): Full record data for creates/deletes
+**Key Fields:**
+
+| Field | Type | Purpose |
+|-------|------|---------|
+| `contentType` | string | Content type UID (e.g., `api::article.article`) |
+| `recordId` | string | ID of affected record (string to support various ID types) |
+| `action` | enum | Operation type: `create`, `update`, `delete`, `publish`, `unpublish` |
+| `userId` | integer | Foreign key to user (nullable for system actions) |
+| `username` | string | Username of actor |
+| `userEmail` | string | Email of actor |
+| `changes` | JSON | Field-level diffs for updates |
+| `payload` | JSON | Full record data for creates/deletes |
+| `ipAddress` | string | Request IP address |
+| `userAgent` | string | User agent string |
+
+**Design Decisions:**
+- **collectionName**: `audit_logs` - Explicit table name
+- **draftAndPublish**: `false` - Audit logs are immutable
+- **configurable**: `false` - Prevent user modifications
+- **Indexes**: 5 indexes for optimal query performance
+  - Single column indexes: `content_type`, `user_id`, `action`, `created_at`
+  - Composite index: `(content_type, action, created_at)`
 
 ### 2. Logger Service
 
 **File**: `server/src/services/logger.ts`
 
-**Responsibilities**:
-- Determine if a content type should be logged
+**Responsibilities:**
+- Determine if logging is enabled for a content type
 - Extract user and request metadata
 - Create appropriate log entries for each action type
 
-**Key Features**:
-- **Anti-recursion**: Prevents logging of audit logs themselves
-- **Conditional logging**: Respects configuration (enabled flag, exclusions)
-- **Error isolation**: Logging failures don't break content operations
-- **Context extraction**: Captures user info even in lifecycle hooks
+**Key Methods:**
+
+```typescript
+shouldLog(contentType: string): boolean {
+  // Check if logging is enabled
+  // Check if content type is excluded
+  // Prevent recursion (don't log audit logs themselves)
+}
+
+logCreate(contentType, recordId, payload, ctx): void
+logUpdate(contentType, recordId, oldData, newData, ctx): void
+logDelete(contentType, recordId, payload, ctx): void
+logPublish(contentType, recordId, ctx): void
+logUnpublish(contentType, recordId, ctx): void
+```
+
+**Key Features:**
+- ✅ **Anti-recursion**: Prevents logging audit logs themselves
+- ✅ **Conditional logging**: Respects config (enabled flag, exclusions)
+- ✅ **Error isolation**: Logging failures don't break main operations
+- ✅ **Context extraction**: Captures user info even in lifecycle hooks
 
 ### 3. Lifecycle Hooks
 
 **File**: `server/src/bootstrap.ts`
 
-**Hook Strategy**:
+**Hook Strategy:**
 
 ```typescript
-beforeUpdate → Store old data in memory
-afterUpdate → Compare with new data, log changes
+// For CREATE operations:
+afterCreate → Log the creation with full payload
 
-beforeDelete → Store data being deleted
-afterDelete → Log the deletion with stored data
+// For UPDATE operations:
+beforeUpdate → Fetch and store old data in memory
+afterUpdate → Calculate diff and log changes
 
-afterCreate → Log the creation with new data
+// For DELETE operations:
+beforeDelete → Fetch and store data being deleted
+afterDelete → Log deletion with deleted payload
+
+// For PUBLISH/UNPUBLISH:
+strapi.documents.use middleware → Log publish/unpublish events
 ```
 
-**Design Decisions**:
-- **Memory storage**: Uses a Map to temporarily store data between `before*` and `after*` hooks
-- **Cleanup**: Always cleans up stored data after use to prevent memory leaks
-- **Error handling**: Wrapped in try-catch to prevent breaking main operations
-- **Document service hooks**: Separate hooks for publish/unpublish actions
+**Implementation Pattern:**
+
+```typescript
+strapi.db.lifecycles.subscribe({
+  // Before hooks: Store data temporarily
+  async beforeUpdate(event) {
+    const oldData = await strapi.db.query(model.uid).findOne(...);
+    beforeUpdateData.set(key, oldData);
+  },
+
+  // After hooks: Log and cleanup
+  async afterUpdate(event) {
+    const oldData = beforeUpdateData.get(key);
+    const changes = diff(oldData, newData);
+    await logger.logUpdate(...);
+    beforeUpdateData.delete(key); // Cleanup
+  },
+});
+```
+
+**Design Decisions:**
+- **In-memory Map**: Store old data temporarily between hooks
+- **Automatic cleanup**: Always deletes stored data to prevent leaks
+- **Error handling**: Try-catch prevents breaking main operations
 
 ### 4. Request Context Propagation
 
 **File**: `server/src/register.ts`
 
-**Challenge**: Lifecycle hooks don't have direct access to the Koa request context.
+**Challenge**: Lifecycle hooks don't have direct access to Koa request context
 
-**Solution**: Middleware that stores the current request context in a global store:
+**Solution**: Custom middleware that stores request context
 
 ```typescript
+// Store context globally (per-instance)
 strapi.requestContext = {
   current: null,
   get: function() { return this.current; },
   set: function(ctx) { this.current = ctx; },
 };
+
+// Middleware to capture context
+strapi.server.use(async (ctx, next) => {
+  strapi.requestContext.set(ctx);
+  await next();
+  strapi.requestContext.set(null); // Cleanup
+});
 ```
 
-This allows lifecycle hooks to access user information and request metadata.
+**Usage in Hooks:**
+
+```typescript
+const getContext = () => {
+  try {
+    return strapi.requestContext?.get();
+  } catch {
+    return null;
+  }
+};
+```
+
+This allows hooks to extract:
+- User information (`ctx.state.user`)
+- IP address (`ctx.request.ip`)
+- User agent (`ctx.request.header['user-agent']`)
 
 ### 5. Diff Algorithm
 
 **File**: `server/src/utils/diff.ts`
 
-**Purpose**: Calculate field-level changes between old and new data.
+**Purpose**: Calculate field-level changes between old and new data
 
-**Algorithm**:
+**Algorithm:**
 1. Collect all keys from both objects
 2. Compare values using JSON serialization
-3. Skip internal Strapi fields (createdAt, updatedAt, etc.)
-4. Return only changed fields with `from` and `to` values
+3. Skip internal Strapi fields (`createdAt`, `updatedAt`, etc.)
+4. Return only changed fields with `old` and `new` values
 
-**Trade-off**: JSON serialization is used for simplicity, but may have edge cases with certain data types (functions, circular references). This is acceptable since Strapi data is generally JSON-serializable.
+**Example Output:**
+```json
+{
+  "title": {
+    "old": "Old Title",
+    "new": "New Title"
+  },
+  "status": {
+    "old": "draft",
+    "new": "published"
+  }
+}
+```
+
+**Trade-off**: JSON serialization is used for simplicity. Some edge cases (functions, circular references) are handled.
+
+### 6. Audit Logs Service
+
+**File**: `server/src/services/audit-logs.ts`
+
+**Responsibilities:**
+- Create audit log entries
+- Query audit logs with filters
+- Handle pagination and sorting
+- Generate statistics
+- Cleanup old logs
+
+**Key Methods:**
+
+```typescript
+create(data): Promise<AuditLog>           // Insert log entry
+find(params): Promise<Paged<AuditLog>>     // Query with filters/pagination
+findOne(id): Promise<AuditLog>             // Get single log
+getStats(filters): Promise<Stats>          // Get statistics
+cleanupOldLogs(): Promise<CleanupResult>   // Delete old logs
+```
+
+### 7. Routes & Controllers
+
+**File**: `server/src/routes/admin.ts` + `controllers/audit-logs.ts`
+
+**Endpoints:**
+
+| Method | Path | Handler | Purpose |
+|--------|------|---------|---------|
+| GET | `/audit-logs` | `find` | Get paginated audit logs with filters |
+| GET | `/audit-logs/:id` | `findOne` | Get single audit log |
+| GET | `/audit-logs/stats` | `getStats` | Get statistics |
+| POST | `/audit-logs/cleanup` | `cleanup` | Manual cleanup trigger |
+
+**RBAC Protection:**
+
+```typescript
+config: {
+  policies: [
+    'admin::isAuthenticatedAdmin',
+    {
+      name: 'admin::hasPermissions',
+      config: {
+        actions: ['plugin::audit-logs.read']
+      }
+    }
+  ]
+}
+```
 
 ## Data Flow
 
-### Create Operation
+### Create Operation Flow
 
 ```
 User creates article via API
@@ -210,7 +359,7 @@ Create audit log entry with full payload
 Store in audit_logs table
 ```
 
-### Update Operation
+### Update Operation Flow
 
 ```
 User updates article via API
@@ -234,7 +383,7 @@ Store in audit_logs table
 Clean up memory Map
 ```
 
-### Delete Operation
+### Delete Operation Flow
 
 ```
 User deletes article via API
@@ -286,17 +435,20 @@ CREATE TABLE audit_logs (
 
 ### Indexing Strategy
 
-**Indexes Created**:
-1. `content_type` - Most common filter
-2. `user_id` - Common filter for user-specific queries
-3. `action` - Filter by operation type
-4. `created_at` - Time-based queries and sorting
-5. `composite (content_type, action, created_at)` - Optimizes multi-filter queries
+**Why These Indexes?**
 
-**Storage Estimates**:
-- Average log entry: ~2-5 KB (depending on payload size)
+1. **`content_type`**: Most common filter in queries
+2. **`user_id`**: User-specific activity tracking
+3. **`action`**: Filter by operation type
+4. **`created_at`**: Date range queries and sorting
+5. **Composite**: Optimizes multi-filter queries (e.g., "all updates to articles in last week")
+
+**Storage Estimates:**
+
+- Average log entry: ~2-5 KB (depending on payload)
 - 100K operations/month: ~200-500 MB
 - 1M operations/month: ~2-5 GB
+- 10M operations/month: ~20-50 GB
 
 ## Design Decisions
 
@@ -304,79 +456,81 @@ CREATE TABLE audit_logs (
 
 **Decision**: Implemented as a plugin
 
-**Rationale**:
-- Modularity: Can be enabled/disabled per project
-- Separation of concerns: Doesn't clutter core codebase
-- Following Strapi conventions: Follows existing plugin patterns
-- Easier testing and maintenance
+**Rationale:**
+- ✅ Modularity: Enable/disable per project
+- ✅ Separation of concerns: Doesn't clutter core codebase
+- ✅ Following Strapi conventions
+- ✅ Easier testing and maintenance
 
 ### 2. Database Lifecycle Hooks vs. Middleware
 
 **Decision**: Using database lifecycle hooks
 
-**Rationale**:
-- **Completeness**: Captures all database operations regardless of entry point (API, admin panel, programmatic)
-- **Consistency**: Guarantees logging even if someone bypasses HTTP layer
-- **Lower level**: Closer to actual data changes
+**Rationale:**
+- ✅ **Completeness**: Captures ALL database operations
+- ✅ **Consistency**: Works regardless of entry point (API, admin, programmatic)
+- ✅ **Lower level**: Closer to actual data changes
 
 **Alternative Considered**: Controller/route middleware
-- Pros: Easier to access request context
-- Cons: Could miss programmatic operations, service layer changes
+- ❌ Could miss programmatic operations
+- ❌ Service layer changes wouldn't be logged
 
 ### 3. Storing Changes vs. Full Snapshots
 
 **Decision**: Store diffs for updates, full payload for creates/deletes
 
-**Rationale**:
-- **Storage efficiency**: Diffs are much smaller than full snapshots
-- **Clarity**: Easy to see what changed
-- **Flexibility**: Can still see full state for creates/deletes when needed
+**Rationale:**
+- ✅ **Storage efficiency**: Diffs are much smaller
+- ✅ **Clarity**: Easy to see what changed
+- ✅ **Flexibility**: Full state available when needed (creates/deletes)
 
-**Trade-off**: Cannot reconstruct full historical state without additional queries, but this is rarely needed for audit purposes.
+**Trade-off**: Cannot reconstruct full historical state, but rarely needed for audit.
 
 ### 4. Sync vs. Async Logging
 
-**Decision**: Async (non-blocking) logging with error isolation
+**Decision**: Async (non-blocking) with error isolation
 
-**Rationale**:
-- **Performance**: Don't slow down content operations
-- **Reliability**: Content operations succeed even if logging fails
-- **User experience**: No noticeable impact
+**Rationale:**
+- ✅ **Performance**: Don't slow down content operations
+- ✅ **Reliability**: Content operations succeed even if logging fails
+- ✅ **User experience**: No noticeable impact
 
-**Implementation**: Try-catch around all logging code with error logging
+**Implementation**: Try-catch around all logging code
 
 ### 5. In-Memory Storage for Before/After Hooks
 
-**Decision**: Using Map for temporary storage between `before*` and `after*` hooks
+**Decision**: Using Map for temporary storage
 
-**Alternatives Considered**:
-- **Database temp table**: Too slow, adds complexity
-- **Redis/Cache**: Adds external dependency
-- **File system**: Too slow, race conditions
+**Alternatives Considered:**
+- ❌ **Database temp table**: Too slow, adds complexity
+- ❌ **Redis/Cache**: Adds external dependency
+- ❌ **File system**: Too slow, race conditions
 
-**Trade-off**: Memory usage increases with concurrent operations, but cleaned up immediately after. For most use cases, this is negligible.
+**Trade-off**: Memory usage increases with concurrent operations, but cleaned up immediately. Negligible for most use cases.
 
 ### 6. Request Context Propagation
 
-**Decision**: Custom request context store in global namespace
+**Decision**: Custom request context store
 
-**Rationale**:
-- Node.js async context propagation is complex and unreliable
-- Simpler custom solution works for our use case
-- Middleware pattern is well understood
+**Rationale:**
+- ✅ Simpler than Node.js async context APIs
+- ✅ Works for direct API calls and admin operations
+- ✅ Middleware pattern is well understood
 
-**Trade-off**: Not perfect for all async scenarios, but covers 99% of cases (direct API calls, admin panel operations).
+**Trade-off**: Not perfect for all async scenarios, but covers 99% of use cases.
 
 ### 7. JSON Fields for Changes and Payload
 
 **Decision**: Using JSON column type
 
-**Rationale**:
-- **Flexibility**: Different content types have different fields
-- **Database agnostic**: Supported by all modern databases
-- **Query capability**: Modern databases can query JSON fields if needed
+**Rationale:**
+- ✅ Flexibility for different content types
+- ✅ Database agnostic
+- ✅ Query capability with modern databases
 
-**Alternative**: Separate table for field changes - Too complex, normalized structure not necessary for audit logs.
+**Alternative**: Separate table for field changes
+- ❌ Too complex
+- ❌ Normalized structure not necessary for audit logs
 
 ## Performance Considerations
 
@@ -384,12 +538,11 @@ CREATE TABLE audit_logs (
 
 1. **Async Operations**: All logging is non-blocking
 2. **Error Isolation**: Failures don't impact main operations
-3. **Minimal Data Processing**: Diff algorithm is simple and fast
+3. **Minimal Processing**: Simple, fast diff algorithm
 4. **Database Indexes**: Strategic indexes for common queries
 5. **Retention Policy**: Automatic cleanup of old logs
-6. **Batch Operations**: Could be added for high-volume scenarios
 
-### Benchmarks (Expected)
+### Expected Performance
 
 - **Create operation overhead**: <5ms
 - **Update operation overhead**: <10ms (includes diff calculation)
@@ -399,8 +552,8 @@ CREATE TABLE audit_logs (
 ### Scalability Limits
 
 - **Single instance**: Can handle 10K+ operations/hour
-- **High volume**: May need archival strategy beyond 10M records
-- **Database bottleneck**: Primary key and indexes remain efficient up to 100M+ records
+- **High volume**: May need archival beyond 10M records
+- **Database**: Primary key and indexes efficient up to 100M+ records
 
 ## Security
 
@@ -413,17 +566,17 @@ CREATE TABLE audit_logs (
 
 ### Data Sensitivity
 
-1. **PII Storage**: Captures username and email (configurable)
-2. **IP Address**: Optional, can be disabled via config
-3. **User Agent**: Optional, can be disabled via config
-4. **Payload Data**: Contains full record data - admins must secure access
+1. **PII Storage**: Captures username and email (configurable via `captureUserAgent` and `captureIpAddress`)
+2. **IP Address**: Optional, can be disabled
+3. **User Agent**: Optional, can be disabled
+4. **Payload Data**: Contains full record data - restrict access appropriately
 
-### Recommendations
+### Security Recommendations
 
-- Grant audit log access only to super admins and compliance officers
-- Use `excludeContentTypes` to exclude sensitive content types
-- Consider additional encryption for payload data in highly regulated environments
-- Implement retention policies to minimize data exposure window
+- ✅ Grant audit log access only to super admins and compliance officers
+- ✅ Use `excludeContentTypes` to exclude sensitive content types
+- ✅ Consider encryption for payload data in regulated environments
+- ✅ Implement retention policies to minimize data exposure window
 
 ## Scalability
 
@@ -436,8 +589,8 @@ CREATE TABLE audit_logs (
 ### Vertical Scaling
 
 - Database indexes handle large datasets efficiently
-- JSON columns are optimized in modern databases
-- Consider partitioning audit_logs table by date for extreme scale
+- JSON columns optimized in modern databases
+- Consider partitioning `audit_logs` table by date for extreme scale
 
 ### Archival Strategy
 
@@ -451,39 +604,39 @@ For very high volume scenarios:
 
 ### 1. Memory vs. Database Queries
 
-**Choice**: Store old data in memory between hooks
-**Trade-off**: Small memory overhead vs. additional database query
-**Impact**: Minimal - data is cleared immediately after use
+**Choice**: Store old data in memory between hooks  
+**Trade-off**: Small memory overhead vs. additional database query  
+**Impact**: Minimal - data cleared immediately after use
 
 ### 2. Completeness vs. Performance
 
-**Choice**: Log all operations by default
-**Trade-off**: Storage growth vs. audit completeness
+**Choice**: Log all operations by default  
+**Trade-off**: Storage growth vs. audit completeness  
 **Mitigation**: Configurable exclusions and retention policies
 
 ### 3. Real-time vs. Batch
 
-**Choice**: Real-time logging
-**Trade-off**: Immediate consistency vs. better performance
+**Choice**: Real-time logging  
+**Trade-off**: Immediate consistency vs. better performance  
 **Rationale**: Audit logs must be immediate for compliance
 
 ### 4. Detailed Diffs vs. Storage
 
-**Choice**: Store field-level diffs
-**Trade-off**: Storage space vs. audit detail
+**Choice**: Store field-level diffs  
+**Trade-off**: Storage space vs. audit detail  
 **Benefit**: More useful information, acceptable storage cost
 
 ## Future Enhancements
 
 ### Phase 2 Features
 
-1. **Advanced Admin UI**
+1. **Enhanced Admin UI**
    - Rich data table with inline filtering
    - Visual diff viewer
    - Export to CSV/Excel
    - Real-time updates via websockets
 
-2. **Enhanced Analytics**
+2. **Advanced Analytics**
    - Dashboard with charts and graphs
    - User activity heatmaps
    - Anomaly detection
@@ -540,11 +693,14 @@ For very high volume scenarios:
 
 This audit logging plugin provides a robust, production-ready solution for tracking content changes in Strapi. The architecture is designed for:
 
-- **Reliability**: Operations never fail due to logging
-- **Performance**: Minimal overhead on content operations
-- **Scalability**: Handles high volumes with proper indexing
-- **Security**: RBAC protected with configurable data capture
-- **Flexibility**: Configurable for different use cases
+- ✅ **Reliability**: Operations never fail due to logging
+- ✅ **Performance**: Minimal overhead on content operations
+- ✅ **Scalability**: Handles high volumes with proper indexing
+- ✅ **Security**: RBAC protected with configurable data capture
+- ✅ **Flexibility**: Configurable for different use cases
 
 The implementation follows Strapi conventions, making it maintainable and extensible for future enhancements.
 
+---
+
+**For usage instructions, see [README.md](./README.md)**
